@@ -1,0 +1,172 @@
+#!/bin/bash
+
+set -e
+
+# Configuration file path
+CONFIG_FILE="${HOME}/.import-db.conf"
+
+# Function to show usage
+usage() {
+    echo "Usage: import-db [OPTIONS] <database> <path_or_url>"
+    echo ""
+    echo "Arguments:"
+    echo "  database              Target MySQL database name"
+    echo "  path_or_url           Local path or URL to the .1.sql file"
+    echo ""
+    echo "Options:"
+    echo "  -u <user:password>    Basic authentication credentials (for remote URLs)"
+    echo "  -h                    Show this help message"
+    echo ""
+    echo "Examples:"
+    echo "  import-db mydb /path/to/db-hash.1.sql"
+    echo "  import-db mydb https://example.com/export/db-hash.1.sql"
+    echo "  import-db -u user:pass mydb https://example.com/export/db-hash.1.sql"
+    echo ""
+    echo "Configuration file: ${CONFIG_FILE}"
+    exit 1
+}
+
+BASIC_AUTH=""
+
+while getopts "u:h" opt; do
+    case $opt in
+        u)
+            BASIC_AUTH="$OPTARG"
+            ;;
+        h)
+            usage
+            ;;
+        \?)
+            rprint error "Invalid option: -$OPTARG"
+            usage
+            ;;
+    esac
+done
+
+shift $((OPTIND-1))
+
+# Check if database and URL are provided
+if [ -z "$1" ] || [ -z "$2" ]; then
+    rprint error "Missing required arguments"
+    usage
+fi
+
+MYSQL_DATABASE="$1"
+URL_PART1="$2"
+
+# Check if config file exists
+if [ ! -f "${CONFIG_FILE}" ]; then
+    rprint error "Configuration file not found: ${CONFIG_FILE}"
+    rprint info "Please reinstall: brew reinstall import-db"
+    exit 1
+fi
+
+# Load configuration
+source "${CONFIG_FILE}"
+
+# Validate required configuration
+if [ -z "${MYSQL_HOST}" ] || [ -z "${MYSQL_USER}" ]; then
+    rprint error "Missing required configuration in ${CONFIG_FILE}"
+    rprint info "Required: MYSQL_HOST, MYSQL_USER"
+    exit 1
+fi
+
+# Detect if URL_PART1 is a URL or local file
+if [[ "${URL_PART1}" =~ ^https?:// ]]; then
+    # Remote URL
+    IS_REMOTE=true
+
+    # Log authentication status
+    if [ -n "${BASIC_AUTH}" ]; then
+        rprint info "Using basic authentication"
+    fi
+
+    # Extract URL for part 2
+    URL_PART2="${URL_PART1/.1.sql/.2.sql.gz}"
+
+    rprint info "Starting database import from remote source"
+    rprint info "Part 1: ${URL_PART1}"
+    rprint info "Part 2: ${URL_PART2}"
+else
+    # Local file
+    IS_REMOTE=false
+
+    # Check if part 1 file exists
+    if [ ! -f "${URL_PART1}" ]; then
+        rprint error "File not found: ${URL_PART1}"
+        exit 1
+    fi
+
+    # Derive path to part 2
+    URL_PART2="${URL_PART1/.1.sql/.2.sql.gz}"
+
+    # Check if part 2 file exists
+    if [ ! -f "${URL_PART2}" ]; then
+        rprint error "File not found: ${URL_PART2}"
+        exit 1
+    fi
+
+    rprint info "Starting database import from local files"
+    rprint info "Part 1: ${URL_PART1}"
+    rprint info "Part 2: ${URL_PART2}"
+fi
+
+if [ "$IS_REMOTE" = true ]; then
+    # Create temporary directory for downloaded files
+    TEMP_DIR=$(mktemp -d)
+    trap "rm -rf ${TEMP_DIR}" EXIT
+
+    # Download files
+    rprint info "Downloading part 1..."
+    if [ -n "${BASIC_AUTH}" ]; then
+        curl -f -L -u "${BASIC_AUTH}" -o "${TEMP_DIR}/part1.sql" "${URL_PART1}"
+    else
+        curl -f -L -o "${TEMP_DIR}/part1.sql" "${URL_PART1}"
+    fi
+    rprint success "Part 1 downloaded"
+
+    rprint info "Downloading part 2..."
+    if [ -n "${BASIC_AUTH}" ]; then
+        curl -f -L -u "${BASIC_AUTH}" -o "${TEMP_DIR}/part2.sql.gz" "${URL_PART2}"
+    else
+        curl -f -L -o "${TEMP_DIR}/part2.sql.gz" "${URL_PART2}"
+    fi
+    rprint success "Part 2 downloaded"
+
+    # Set file paths
+    FILE_PART1="${TEMP_DIR}/part1.sql"
+    FILE_PART2="${TEMP_DIR}/part2.sql.gz"
+else
+    # Use local files directly (no copying needed)
+    FILE_PART1="${URL_PART1}"
+    FILE_PART2="${URL_PART2}"
+fi
+
+# Prepare MySQL connection parameters
+MYSQL_CMD="mysql -h${MYSQL_HOST} -u${MYSQL_USER}"
+if [ -n "${MYSQL_PASSWORD}" ]; then
+    MYSQL_CMD="${MYSQL_CMD} -p${MYSQL_PASSWORD}"
+fi
+if [ -n "${MYSQL_PORT}" ]; then
+    MYSQL_CMD="${MYSQL_CMD} -P${MYSQL_PORT}"
+fi
+MYSQL_CMD="${MYSQL_CMD} ${MYSQL_DATABASE}"
+
+# Import part 1
+rprint info "Importing part 1 into database ${MYSQL_DATABASE}..."
+${MYSQL_CMD} < "${FILE_PART1}"
+rprint success "Part 1 imported"
+
+# Import part 2 (decompress and pipe to mysql)
+rprint info "Importing part 2 into database ${MYSQL_DATABASE}..."
+gzip -cd "${FILE_PART2}" | ${MYSQL_CMD}
+rprint success "Part 2 imported"
+
+# Run post-import queries if configured
+if [ -n "${POST_IMPORT_QUERIES}" ]; then
+    rprint info "Running post-import queries..."
+    echo "${POST_IMPORT_QUERIES}" | ${MYSQL_CMD}
+    rprint success "Post-import queries executed"
+fi
+
+rprint success "Database import completed successfully!"

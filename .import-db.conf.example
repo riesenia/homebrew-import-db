@@ -1,0 +1,28 @@
+# MySQL Database Configuration
+# Copy this file to ~/.import-db.conf and configure your settings
+
+# MySQL connection settings (required)
+MYSQL_HOST="localhost"
+MYSQL_USER="root"
+MYSQL_PASSWORD="root"
+MYSQL_PORT="3306"
+
+# Post-import queries (optional)
+# These queries will be executed after database import
+POST_IMPORT_QUERIES="
+-- Disable Heureka widget
+UPDATE rshop_configurations SET value = '' WHERE configuration_key = 'heureka.overeneZakaznikmiWidget';
+
+-- Set local admin theme
+UPDATE rshop_configurations SET value = 'local' WHERE configuration_key = 'adminTheme';
+
+-- Configure Elasticsearch for localhost
+UPDATE rshop_configurations SET value = 'localhost:9200' WHERE configuration_key = 'search.elastic';
+
+-- Clear Cookiebot configuration
+UPDATE rshop_configurations SET value = '' WHERE configuration_key = 'cookiebot.id';
+UPDATE rshop_i18n SET content = '' WHERE model = 'Configurations' AND foreign_key = (SELECT id FROM rshop_configurations WHERE configuration_key = 'cookiebot.id');
+
+-- Set local base URL
+UPDATE rshop_configurations SET value = '' WHERE configuration_key = 'fullBaseUrl';
+"
